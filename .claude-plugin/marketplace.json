@@ -78,6 +78,13 @@
       "category": "writing"
     },
     {
+      "name": "socratic-tutor",
+      "source": "./skills/socratic-tutor",
+      "description": "Structured Socratic tutoring when the user explicitly asks to be taught, quizzed, or drilled to mastery on a topic: diagnostic placement, a skill map with levels 0-5, spaced review, and a final assessment. Trigger phrases: 'teach me', 'tutor me', 'quiz me', 'drill me', 'help me master'. Not for one-off 'explain X' or 'what is X' questions.",
+      "version": "0.1.0",
+      "category": "productivity"
+    },
+    {
       "name": "svg-animations",
       "source": "./skills/svg-animations",
       "description": "Create beautiful, performant SVG animations and illustrations. Use this skill when the user asks to create SVG graphics, icons, illustrations, animated logos, path animations, morphing shapes, loading spinners, or any animated SVG content. Covers SMIL animations, CSS-driven SVG animation, path drawing effects, shape morphing, motion paths, gradients, masks, and filters.",

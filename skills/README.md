@@ -64,6 +64,7 @@ See the [repo README](../README.md) for the difference, updates, and versioning.
 | --- | --- |
 | `architect` | Sketch types and signatures before code, compare two or more independent candidate designs, stop for sign-off, then implement against the chosen sketch |
 | `grill-me` | Relentless plan-stress-testing interview with a decision log artifact |
+| `socratic-tutor` | Teach, quiz, or drill a topic with diagnostic questions, spaced review, and a final assessment |
 | `unslop` | Strip AI tells out of any writing before it ships |
 
 ## Library conventions
