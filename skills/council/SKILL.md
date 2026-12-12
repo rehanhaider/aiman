@@ -2,7 +2,8 @@
 name: council
 description: "Get review or feedback from three delegates on three different models, then fix what they agree on and re-review until all three are satisfied, without letting scope grow. Trigger this if the user says 'council'."
 license: MIT
-source: adapted from t3dotgg/tstack skills/council at 1085050 (MIT, Copyright (c) 2026 Theo Browne)
+metadata:
+  source: adapted from t3dotgg/tstack skills/council at 1085050 (MIT, Copyright (c) 2026 Theo Browne)
 ---
 
 # Council
@@ -16,10 +17,12 @@ Bring in three delegates to help with the user's request, usually for review or 
 | Delegate | Model | Through | Reasoning effort |
 | --- | --- | --- | --- |
 | Fable | `claude-fable-5-2` | Claude Code | `xhigh` |
-| Astra | `gpt-6.2-astra` | Codex | `xhigh` |
+| Astra | Latest available Astra | Codex | `xhigh` |
 | Opus | `claude-opus-5-5` | Claude Code | `xhigh` |
 
-In T3 Code, call `orchestrator_capabilities` to confirm the models, then `delegate_task` to start one delegate per model in parallel. Elsewhere, use the host's subagent tools. If a member is unavailable through its listed provider, report it instead of substituting another model or provider.
+In T3 Code, call `orchestrator_capabilities` to confirm the models, then `delegate_task` to start one delegate per model in parallel. Elsewhere, use the host's model catalog and subagent tools. If a member is unavailable through its listed provider, report it instead of substituting another model or provider.
+
+For the default Astra delegate, select the highest version among `gpt-<version>-astra` IDs in the Codex catalog at the start of each council. Compare version components numerically and use the exact returned ID for every round.
 
 ## Running a round
 
