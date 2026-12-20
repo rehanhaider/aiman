@@ -10,6 +10,7 @@ For a single application:
 ```text
 src/
 ├── router.tsx
+├── start.ts                         # cross-site check + error adapter
 ├── routeTree.gen.ts                 # generated; never edit
 ├── styles/
 │   └── app.css
@@ -29,12 +30,13 @@ src/
 │   │   └── visuals.tsx
 │   └── ui/                          # shadcn-owned local component source
 ├── lib/
-│   ├── api.ts
+│   ├── api-error.ts
 │   ├── colors.ts
 │   └── utils.ts
 ├── queries/                         # queryOptions and key factories
 ├── server/
-│   └── fns.ts                       # server boundary
+│   ├── fns.ts                       # server boundary
+│   └── api.server.ts                # only when the API is a separate service
 ├── store/
 │   └── ui.ts                        # one Zustand UI store by default
 └── hooks/
@@ -94,10 +96,10 @@ Baseline:
 ```jsonc
 "@fontsource-variable/geist": "^5.2.9",
 "@fontsource-variable/geist-mono": "^5.2.8",
-"@tanstack/react-query": "^5.101.0",
-"@tanstack/react-router": "^1.170.0",
+"@tanstack/react-query": "^5.102.0",
+"@tanstack/react-router": "^1.171.0",
 "@tanstack/react-router-ssr-query": "^1.167.0",
-"@tanstack/react-start": "^1.168.0",
+"@tanstack/react-start": "^1.170.0",
 "class-variance-authority": "^0.7.1",
 "lucide-react": "^1.0.0",
 "react": "^19.2.0",
@@ -130,8 +132,12 @@ Development baseline:
 "tailwindcss": "^4.3.0",
 "typescript": "^5.9.0",
 "vite": "^8.0.0",
-"vitest": "^4.1.0"
+"vitest": "^5.0.0"
 ```
+
+Start 1.170 and later need Vitest 5. On Vitest 4, tests stop at startup with
+`defineCacheKeyGenerator is not a function`. If a project must stay on Vitest 4,
+keep Start at `~1.169.7` and Router at `~1.170.46`.
 
 Use versions already resolved by an existing workspace. Do not churn a lock
 file merely to match these examples.
@@ -184,12 +190,6 @@ tanstackStart({
     filter: (page) => isPublicPath(page.path),
   },
 });
-```
-
-Use SPA mode only when every route works from static files:
-
-```ts
-tanstackStart({ spa: { enabled: true } });
 ```
 
 ## Strict TypeScript

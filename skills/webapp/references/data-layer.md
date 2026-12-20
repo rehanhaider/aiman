@@ -32,29 +32,26 @@ export const listWidgets = createServerFn({ method: "GET" })
   .handler(({ data, context }) => runtime.widgets.list(context.user, data));
 ```
 
-When the backend is external, keep one typed HTTP boundary in `src/lib/api.ts`:
+When the API is a separate service, call it from the same server functions, not
+from the browser. The browser cannot read the JWT cookie, so the server function
+takes the JWT from the cookie and sends it to the API. Keep one typed HTTP
+boundary in `src/server/api.server.ts`:
 
 ```ts
-export class ApiError extends Error {
-  constructor(
-    public status: number,
-    public code: string,
-    message: string,
-  ) {
-    super(message);
-  }
-}
+import { ApiError } from "@/lib/api-error"; // see Errors below
 
 export async function apiFetch<T>(
   path: string,
-  init: RequestInit = {},
+  { jwt, ...init }: RequestInit & { jwt?: string } = {},
 ): Promise<T> {
   const headers = new Headers(init.headers);
   headers.set("accept", "application/json");
+  if (jwt) headers.set("authorization", `Bearer ${jwt}`);
   if (init.body && !headers.has("content-type"))
     headers.set("content-type", "application/json");
 
-  const response = await fetch(path, { ...init, headers });
+  const url = new URL(path, process.env.API_URL);
+  const response = await fetch(url, { ...init, headers });
   const text = await response.text();
   const body = text ? JSON.parse(text) : {};
   if (!response.ok) {
@@ -68,8 +65,20 @@ export async function apiFetch<T>(
 }
 ```
 
+```ts
+export const getWidget = createServerFn({ method: "GET" })
+  .middleware([authMiddleware])
+  .validator(z.object({ id: z.string() }))
+  .handler(({ data, context }) =>
+    apiFetch<Widget>(`/v1/widgets/${encodeURIComponent(data.id)}`, {
+      jwt: context.jwt,
+    }),
+  );
+```
+
 Centralize credentials, error normalization, and 401 handling at this
-boundary. Never put login tokens in `localStorage`.
+boundary. Never put login tokens in `localStorage`, and never return the JWT
+from a server function.
 
 ## Query conventions
 
@@ -194,10 +203,10 @@ export function endSession() {
 }
 
 // verifyJwt and refreshJwt return null when the token is no longer valid.
-export async function currentUser(): Promise<User | null> {
+export async function currentSession(): Promise<{ user: User; jwt: string } | null> {
   const jwt = getCookie(JWT_COOKIE);
   const user = jwt ? await verifyJwt(jwt) : null;
-  if (user) return user;
+  if (jwt && user) return { user, jwt };
 
   const refreshToken = getCookie(REFRESH_COOKIE);
   if (!jwt && !refreshToken) return null;
@@ -208,7 +217,7 @@ export async function currentUser(): Promise<User | null> {
     return null;
   }
   setCookie(JWT_COOKIE, newJwt, { ...cookie, maxAge: JWT_SECONDS });
-  return refreshedUser;
+  return { user: refreshedUser, jwt: newJwt };
 }
 ```
 
@@ -219,19 +228,21 @@ data.
 ```ts
 // src/server/auth-middleware.ts
 import { createMiddleware } from "@tanstack/react-start";
-import { currentUser } from "@/server/session.server";
+import { ApiError } from "@/lib/api-error";
+import { currentSession } from "@/server/session.server";
 
 export const authMiddleware = createMiddleware({ type: "function" }).server(
   async ({ next }) => {
-    const user = await currentUser();
-    if (!user) throw new Error("Unauthorized");
-    return next({ context: { user } });
+    const session = await currentSession();
+    if (!session) throw new ApiError(401, "unauthorized", "Sign in again.");
+    return next({ context: session });
   },
 );
 ```
 
-Define a `whoamiQuery` whose server function returns `currentUser()`. Guard the
-product layout with it, and keep its pages out of shared caches:
+Define a `whoamiQuery` whose server function returns only the user:
+`(await currentSession())?.user ?? null`. Guard the product layout with it, and
+keep its pages out of shared caches:
 
 ```tsx
 export const Route = createFileRoute("/app")({
@@ -249,8 +260,47 @@ first to login and render a plain no-access route for the second.
 
 ## Errors and feedback
 
-Use typed errors carrying a machine code and human message. Show mutation
-failures through the shadcn Sonner component unless the user must read the
-error next to a field.
+Use typed errors carrying a machine code and human message. When the browser
+calls a server function, Start keeps only an error's `message`. Register an
+adapter so `status` and `code` arrive too:
+
+```ts
+// src/lib/api-error.ts
+export class ApiError extends Error {
+  constructor(
+    public status: number,
+    public code: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+```
+
+```ts
+// src/start.ts
+import { createSerializationAdapter } from "@tanstack/react-router";
+import { createCsrfMiddleware, createStart } from "@tanstack/react-start";
+import { ApiError } from "@/lib/api-error";
+
+const apiErrorAdapter = createSerializationAdapter({
+  key: "ApiError",
+  test: (value): value is ApiError => value instanceof ApiError,
+  toSerializable: ({ status, code, message }) => ({ status, code, message }),
+  fromSerializable: ({ status, code, message }) =>
+    new ApiError(status, code, message),
+});
+
+export const startInstance = createStart(() => ({
+  // Start's built-in cross-site check turns off once this file exists.
+  requestMiddleware: [
+    createCsrfMiddleware({ filter: (ctx) => ctx.handlerType === "serverFn" }),
+  ],
+  serializationAdapters: [apiErrorAdapter],
+}));
+```
+
+Show mutation failures through the shadcn Sonner component unless the user must
+read the error next to a field.
 Use inline error states for failed page queries with a retry action. Never turn
 all errors into a generic "Something went wrong" toast.

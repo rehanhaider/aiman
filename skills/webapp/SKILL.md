@@ -51,6 +51,10 @@ Prefer the TanStack solution when it owns the problem. Do not use TanStack
 Store in addition to Zustand. Do not add Table, Form, or Virtual merely to
 decorate the dependency list.
 
+The user has approved every package listed under "Dependencies" in
+`references/scaffold.md`. Add the ones the work needs without asking, and name
+them in your report. Ask before adding any other package.
+
 ## Non-negotiable architecture
 
 1. Keep server data in Query, shareable list state in Router search params,
@@ -78,7 +82,11 @@ decorate the dependency list.
 | Signed-in                               | Server-render; never in a shared cache |
 | Public, content changes between deploys | Server-render                          |
 | Public, content changes only on deploy  | `prerender`                            |
-| Every route works from static files     | SPA mode for the whole app             |
+
+Do not use SPA mode, and do not set `ssr: false` on the root route, unless the
+user asks for it. Login tokens in `localStorage` are not a reason to render in
+the browser: move the login to cookies first (rule 7). When you review an
+existing app, report SPA mode as a gap, not as a match.
 
 This skill does not choose hosting. If the user wants to deploy, ask where and
 how before adding any infrastructure.
@@ -173,6 +181,8 @@ Before completion:
 - Compare desktop and mobile screenshots against the requested reference
   language.
 - Check light and dark reloads for theme flash.
+- Request a signed-in page with a valid login cookie. The HTML must contain
+  the page's data, not an empty shell.
 - Verify public CTAs are 40–48px and app controls follow the product scale.
 - Check container width, side padding, and section gaps at common breakpoints.
 - Verify keyboard focus, Escape behavior, labels, empty/loading/error states,
