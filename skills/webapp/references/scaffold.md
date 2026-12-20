@@ -10,7 +10,6 @@ For a single application:
 ```text
 src/
 ├── router.tsx
-├── start.ts                         # cross-site check + error adapter
 ├── routeTree.gen.ts                 # generated; never edit
 ├── styles/
 │   └── app.css
@@ -30,17 +29,22 @@ src/
 │   │   └── visuals.tsx
 │   └── ui/                          # shadcn-owned local component source
 ├── lib/
-│   ├── api-error.ts
+│   ├── api.ts                       # the only way to call the API
 │   ├── colors.ts
 │   └── utils.ts
 ├── queries/                         # queryOptions and key factories
 ├── server/
-│   └── fns.ts                       # server functions: the only backend
+│   ├── call-api.server.ts           # calls the API while a page is built
+│   ├── login.ts                     # signIn, signOut, renewLogin
+│   └── session.server.ts            # login cookies
 ├── store/
 │   └── ui.ts                        # one Zustand UI store by default
 └── hooks/
     └── use-mobile.ts
 ```
+
+This is the web app only. The API is a separate app with its own folder and
+deployment. Keep an existing API where it is.
 
 In a monorepo, place the same shape under `apps/web`. Use the repository's
 existing alias and naming rules. The bundled assets use `@/*`; adjust their
@@ -163,7 +167,11 @@ import viteReact from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 
 export default defineConfig({
-  server: { port: 3000 },
+  // The browser calls /v1 on the site's own address, as it does when deployed.
+  server: {
+    port: 3000,
+    proxy: { "/v1": process.env.API_URL ?? "http://localhost:3001" },
+  },
   resolve: { tsconfigPaths: true },
   plugins: [
     tailwindcss(),

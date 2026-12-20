@@ -55,16 +55,42 @@ The user has approved every package listed under "Dependencies" in
 `references/scaffold.md`. Add the ones the work needs without asking, and name
 them in your report. Ask before adding any other package.
 
-## Non-negotiable architecture
+## Architecture
+
+The API is the backend. The website and any mobile app call the same API.
+
+| Part         | What it does                                                             | When serverless      |
+| ------------ | ------------------------------------------------------------------------ | -------------------- |
+| Web app      | TanStack Start. Builds the pages. No backend logic and no database access | Its own Lambda       |
+| API          | All backend logic, under `/v1`. The only part that reaches the database  | Its own Lambda       |
+| Static files | JavaScript, CSS, fonts, and images                                       | S3 behind CloudFront |
+
+- The browser calls `/v1` directly. The web app also calls `/v1` when it builds
+  a page.
+- A server function may only wrap a call to the API. Use one when the browser
+  cannot make the call itself, as with the login cookies. Never put backend
+  logic or database access in a server function.
+- If the project already has an API, keep it. Do not move or rewrite it.
+- The API can be in any language. If there is no API yet and the user has not
+  chosen a stack for it, ask.
+
+**Hosting.** If the project is serverless, use the config in
+`references/serverless.md`. If it is not, ask the user where it should run. If
+you cannot tell, ask.
+
+**Deviations.** A project that cannot follow these rules may deviate. Before you
+implement anything, tell the user which rule does not fit, why, and what you
+would do instead. Then wait for their answer. If an existing project already
+differs, report it and leave it as it is unless the user asks you to change it.
+
+## Non-negotiable rules
 
 1. Keep server data in Query, shareable list state in Router search params,
    app-wide UI preferences in Zustand, and short-lived interaction state
    locally.
-2. The Start app is the only backend: one app and one deployment renders the
-   pages and runs the server functions. Never add a separate API service or a
-   second backend. If an existing project already has one, report it as a gap
-   and ask before moving it. Keep database and secret-bearing imports behind
-   server functions.
+2. Follow the Architecture section: the web app has no backend of its own. Keep
+   secrets and login tokens in `*.server.ts` files, which never reach the
+   browser.
 3. Use TanStack Start for public pages too. Choose how each route renders
    from the table in "Rendering per route".
 4. Use semantic component tokens (`bg-background`, `text-muted-foreground`,
@@ -90,9 +116,6 @@ Do not use SPA mode, and do not set `ssr: false` on the root route, unless the
 user asks for it. Login tokens in `localStorage` are not a reason to render in
 the browser: move the login to cookies first (rule 7). When you review an
 existing app, report SPA mode as a gap, not as a match.
-
-This skill does not choose hosting. If the user wants to deploy, ask where and
-how before adding any infrastructure.
 
 ## shadcn boundary
 
@@ -156,6 +179,7 @@ assets/store/ui.ts                 -> src/store/ui.ts
 assets/hooks/use-mobile.ts         -> src/hooks/
 assets/components/ui.tsx           -> src/components/ui-composites.tsx
 assets/components/marketing.tsx    -> src/components/marketing/layout.tsx
+assets/serverless/*                -> see references/serverless.md
 ```
 
 Create `src/components/ui/*` with the shadcn CLI; do not copy a hand-built
@@ -204,5 +228,6 @@ Before completion:
 | `references/marketing.md`     | landing pages and other public routes                   |
 | `references/app-shell.md`     | authenticated shell, navigation, command palette        |
 | `references/components.md`    | primitives and reusable composites                      |
-| `references/data-layer.md`    | Query, Router state, Zustand, auth, server functions    |
+| `references/data-layer.md`    | API calls, Query, Router state, Zustand, login          |
+| `references/serverless.md`    | the project runs on AWS Lambda, or will                 |
 | `references/pages.md`         | product list, detail, table, dashboard, and form routes |
