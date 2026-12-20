@@ -58,8 +58,8 @@ decorate the dependency list.
    locally.
 2. Keep database and secret-bearing imports behind Start server functions or
    a typed external API boundary.
-3. Use TanStack Start for public pages too. Prerender eligible public routes;
-   keep authenticated routes dynamic.
+3. Use TanStack Start for public pages too. Choose how each route renders
+   from the table in "Rendering per route".
 4. Use semantic component tokens (`bg-background`, `text-muted-foreground`,
    `border-border`, `bg-primary`). Keep status colors behind literal semantic
    maps so Tailwind can detect them.
@@ -67,6 +67,21 @@ decorate the dependency list.
    simulate a second theme with filters.
 6. Treat `components/ui` as shared library code. Put product composites and
    marketing composites outside it.
+7. Log users in with a JWT kept in an HttpOnly cookie, never in
+   `localStorage`. The backend stores no session. Read the Auth section of
+   `references/data-layer.md`.
+
+## Rendering per route
+
+| Route                                   | Rendering                              |
+| --------------------------------------- | -------------------------------------- |
+| Signed-in                               | Server-render; never in a shared cache |
+| Public, content changes between deploys | Server-render                          |
+| Public, content changes only on deploy  | `prerender`                            |
+| Every route works from static files     | SPA mode for the whole app             |
+
+This skill does not choose hosting. If the user wants to deploy, ask where and
+how before adding any infrastructure.
 
 ## shadcn boundary
 

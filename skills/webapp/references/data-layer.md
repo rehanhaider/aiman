@@ -22,12 +22,14 @@ that file or behind modules imported only from it.
 ```ts
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
+import { authMiddleware } from "@/server/auth-middleware"; // see Auth below
 
 export const listWidgets = createServerFn({ method: "GET" })
+  .middleware([authMiddleware])
   .validator(
     z.object({ q: z.string().optional(), page: z.number().int().min(0) }),
   )
-  .handler(({ data }) => runtime.widgets.list(data));
+  .handler(({ data, context }) => runtime.widgets.list(context.user, data));
 ```
 
 When the backend is external, keep one typed HTTP boundary in `src/lib/api.ts`:
@@ -67,8 +69,7 @@ export async function apiFetch<T>(
 ```
 
 Centralize credentials, error normalization, and 401 handling at this
-boundary. Prefer HttpOnly cookie sessions when the app controls the server;
-do not put server session secrets in localStorage.
+boundary. Never put login tokens in `localStorage`.
 
 ## Query conventions
 
@@ -151,14 +152,96 @@ Use Query mutations for submission and invalidate the correct keys on success.
 
 ## Auth
 
-For cookie auth, define a `whoamiQuery`. Guard the product layout in
-`beforeLoad`:
+Login uses a JWT kept in a cookie. The browser sends the cookie with the first
+page request, so the backend can render signed-in pages with their data.
+
+1. The login form calls a `POST` server function. The auth provider checks the
+   password and returns a JWT and a refresh token.
+2. The server function puts each token in its own cookie: `HttpOnly`,
+   `Secure`, `SameSite=Lax`, `Path=/`.
+3. The backend stores no session. On every request it verifies the JWT's
+   signature, issuer, audience or client ID, and expiry, then checks what the
+   user may do.
+4. If the JWT has expired, the backend gets a new one with the refresh token
+   and replaces the cookie. If that fails, it deletes both cookies and the user
+   logs in again.
+5. Signing out deletes both cookies and clears the Query cache.
+
+Change data only in `POST` server functions, never in `GET`. `SameSite=Lax`
+does not protect `GET` requests that start on another site.
 
 ```ts
-beforeLoad: async ({ context, location }) => {
-  const auth = await context.queryClient.ensureQueryData(whoamiQuery);
-  if (!auth) throw redirect({ to: "/login", search: { redirect: location.href } });
-},
+// src/server/session.server.ts
+import { deleteCookie, getCookie, setCookie } from "@tanstack/react-start/server";
+import { refreshJwt, verifyJwt, type User } from "@/server/auth-provider.server";
+
+const JWT_COOKIE = "__Host-jwt";
+const REFRESH_COOKIE = "__Host-refresh";
+const cookie = { httpOnly: true, secure: true, sameSite: "lax", path: "/" } as const;
+
+// Match these to the lifetimes set in the auth provider.
+const JWT_SECONDS = 60 * 60;
+const REFRESH_SECONDS = 30 * 24 * 60 * 60;
+
+export function startSession(tokens: { jwt: string; refreshToken: string }) {
+  setCookie(JWT_COOKIE, tokens.jwt, { ...cookie, maxAge: JWT_SECONDS });
+  setCookie(REFRESH_COOKIE, tokens.refreshToken, { ...cookie, maxAge: REFRESH_SECONDS });
+}
+
+export function endSession() {
+  deleteCookie(JWT_COOKIE, cookie);
+  deleteCookie(REFRESH_COOKIE, cookie);
+}
+
+// verifyJwt and refreshJwt return null when the token is no longer valid.
+export async function currentUser(): Promise<User | null> {
+  const jwt = getCookie(JWT_COOKIE);
+  const user = jwt ? await verifyJwt(jwt) : null;
+  if (user) return user;
+
+  const refreshToken = getCookie(REFRESH_COOKIE);
+  if (!jwt && !refreshToken) return null;
+  const newJwt = refreshToken ? await refreshJwt(refreshToken) : null;
+  const refreshedUser = newJwt ? await verifyJwt(newJwt) : null;
+  if (!newJwt || !refreshedUser) {
+    endSession();
+    return null;
+  }
+  setCookie(JWT_COOKIE, newJwt, { ...cookie, maxAge: JWT_SECONDS });
+  return refreshedUser;
+}
+```
+
+Put this middleware on every server function that reads or changes private
+data. The route guard below only controls navigation; it does not protect
+data.
+
+```ts
+// src/server/auth-middleware.ts
+import { createMiddleware } from "@tanstack/react-start";
+import { currentUser } from "@/server/session.server";
+
+export const authMiddleware = createMiddleware({ type: "function" }).server(
+  async ({ next }) => {
+    const user = await currentUser();
+    if (!user) throw new Error("Unauthorized");
+    return next({ context: { user } });
+  },
+);
+```
+
+Define a `whoamiQuery` whose server function returns `currentUser()`. Guard the
+product layout with it, and keep its pages out of shared caches:
+
+```tsx
+export const Route = createFileRoute("/app")({
+  headers: () => ({ "Cache-Control": "private, no-store" }),
+  beforeLoad: async ({ context, location }) => {
+    const user = await context.queryClient.ensureQueryData(whoamiQuery);
+    if (!user) throw redirect({ to: "/login", search: { redirect: location.href } });
+  },
+  component: AppLayout,
+});
 ```
 
 Keep "not signed in" separate from "signed in but not allowed". Redirect the

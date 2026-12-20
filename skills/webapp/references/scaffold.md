@@ -186,7 +186,7 @@ tanstackStart({
 });
 ```
 
-Use SPA mode only for a truly serverless tool:
+Use SPA mode only when every route works from static files:
 
 ```ts
 tanstackStart({ spa: { enabled: true } });
