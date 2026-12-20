@@ -419,10 +419,39 @@ const SETTINGS = [
   { source: join(REPO, "snapshots", "claude", "settings.json"), target: join(homedir(), ".claude", "settings.json") },
 ];
 
+// `src agent setup` (TanStack Source) adds a marked block to the instruction
+// files and hooks to the settings. They belong to that tool, so deploy keeps them.
+const TANSTACK_BLOCK = /<!-- BEGIN tanstack-source\b[\s\S]*?<!-- END tanstack-source -->/;
+const TANSTACK_HOOK = "/.source/bin/src.mjs";
+
+type HookGroup = { matcher?: string; hooks: unknown[] };
+type Hooks = Record<string, HookGroup[]>;
+
+/** The snapshot text, followed by the TanStack Source block of the live file if it has one. */
+function keepTanstackBlock(snapshot: string, live: string | null): string {
+  const block = live?.match(TANSTACK_BLOCK)?.[0];
+  return block ? `${snapshot}\n${block}\n` : snapshot;
+}
+
+/** The snapshot's hooks, followed by the TanStack Source hooks of the live file. */
+function keepTanstackHooks(snapshot: Hooks, live: Hooks = {}): Hooks {
+  const merged: Hooks = { ...snapshot };
+  for (const [event, groups] of Object.entries(live)) {
+    const kept = groups
+      .map((group) => ({
+        ...group,
+        hooks: group.hooks.filter((hook) => JSON.stringify(hook).includes(TANSTACK_HOOK)),
+      }))
+      .filter((group) => group.hooks.length > 0);
+    if (kept.length) merged[event] = [...(merged[event] ?? []), ...kept];
+  }
+  return merged;
+}
+
 function deploy(): number {
   for (const { source, target } of SNAPSHOTS) {
-    const next = readFileSync(source, "utf8");
     const current = existsSync(target) ? readFileSync(target, "utf8") : null;
+    const next = keepTanstackBlock(readFileSync(source, "utf8"), current);
     if (current === next) {
       console.log(`unchanged  ${target}`);
       continue;
@@ -434,11 +463,13 @@ function deploy(): number {
   }
 
   // Settings files are also written by the tools themselves, so a snapshot owns
-  // only its top-level keys. Each one replaces the same key in the live file.
+  // only its top-level keys. Each one replaces the same key in the live file,
+  // except that TanStack Source's own hooks stay.
   for (const { source, target } of SETTINGS) {
     const owned = JSON.parse(readFileSync(source, "utf8")) as Record<string, unknown>;
     const current = existsSync(target) ? readFileSync(target, "utf8") : null;
     const live = current === null ? {} : (JSON.parse(current) as Record<string, unknown>);
+    if (owned.hooks) owned.hooks = keepTanstackHooks(owned.hooks as Hooks, live.hooks as Hooks | undefined);
     if (Object.keys(owned).every((key) => JSON.stringify(live[key]) === JSON.stringify(owned[key]))) {
       console.log(`unchanged  ${target}`);
       continue;

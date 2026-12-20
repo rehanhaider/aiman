@@ -143,11 +143,14 @@ aiman deploy                     # copy snapshots/ to ~/.claude and ~/.codex
 the live copy. Files that already match are left alone. New Claude Code and Codex
 sessions pick up the change.
 
+On a device with TanStack Source, `src agent setup` adds its own marked block to both
+instruction files and its own hooks to `~/.claude/settings.json`. Deploy keeps them.
+
 `~/.claude/settings.json` is not overwritten, because Claude Code writes to it too
 (`/config`, `/plugin`). Each top-level key in `snapshots/claude/settings.json`
 replaces the same key in the live file, and every other key stays. The repo owns the
 whole `hooks` key, so a hook added by hand on a device is removed at the next deploy.
-Add hooks to the snapshot instead.
+Add hooks to the snapshot instead. Only TanStack Source's hooks stay.
 
 `aiman check` runs the library rules (frontmatter, description limit, link and path
 resolution), verifies the registry and the README catalog match `skills/`, and then runs
