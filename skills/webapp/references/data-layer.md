@@ -13,11 +13,13 @@ Make ownership obvious from the type of state.
 Do not mirror Query data into Zustand. Do not put ordinary form fields in the
 global store. Do not use TanStack Store alongside Zustand.
 
-## One server boundary
+## One backend
 
-When the web app owns its backend, expose a small set of Start server
-functions from `src/server/fns.ts`. Keep database drivers and secrets behind
-that file or behind modules imported only from it.
+The Start app is the only backend. It renders the pages and runs the server
+functions in the same deployment. Do not add a separate API service.
+
+Expose a small set of server functions from `src/server/fns.ts`. Keep database
+drivers and secrets behind that file or behind modules imported only from it.
 
 ```ts
 import { createServerFn } from "@tanstack/react-start";
@@ -32,53 +34,7 @@ export const listWidgets = createServerFn({ method: "GET" })
   .handler(({ data, context }) => runtime.widgets.list(context.user, data));
 ```
 
-When the API is a separate service, call it from the same server functions, not
-from the browser. The browser cannot read the JWT cookie, so the server function
-takes the JWT from the cookie and sends it to the API. Keep one typed HTTP
-boundary in `src/server/api.server.ts`:
-
-```ts
-import { ApiError } from "@/lib/api-error"; // see Errors below
-
-export async function apiFetch<T>(
-  path: string,
-  { jwt, ...init }: RequestInit & { jwt?: string } = {},
-): Promise<T> {
-  const headers = new Headers(init.headers);
-  headers.set("accept", "application/json");
-  if (jwt) headers.set("authorization", `Bearer ${jwt}`);
-  if (init.body && !headers.has("content-type"))
-    headers.set("content-type", "application/json");
-
-  const url = new URL(path, process.env.API_URL);
-  const response = await fetch(url, { ...init, headers });
-  const text = await response.text();
-  const body = text ? JSON.parse(text) : {};
-  if (!response.ok) {
-    throw new ApiError(
-      response.status,
-      body.error ?? "request_failed",
-      body.message ?? response.statusText,
-    );
-  }
-  return body as T;
-}
-```
-
-```ts
-export const getWidget = createServerFn({ method: "GET" })
-  .middleware([authMiddleware])
-  .validator(z.object({ id: z.string() }))
-  .handler(({ data, context }) =>
-    apiFetch<Widget>(`/v1/widgets/${encodeURIComponent(data.id)}`, {
-      jwt: context.jwt,
-    }),
-  );
-```
-
-Centralize credentials, error normalization, and 401 handling at this
-boundary. Never put login tokens in `localStorage`, and never return the JWT
-from a server function.
+Never put login tokens in `localStorage`.
 
 ## Query conventions
 
@@ -203,10 +159,10 @@ export function endSession() {
 }
 
 // verifyJwt and refreshJwt return null when the token is no longer valid.
-export async function currentSession(): Promise<{ user: User; jwt: string } | null> {
+export async function currentUser(): Promise<User | null> {
   const jwt = getCookie(JWT_COOKIE);
   const user = jwt ? await verifyJwt(jwt) : null;
-  if (jwt && user) return { user, jwt };
+  if (user) return user;
 
   const refreshToken = getCookie(REFRESH_COOKIE);
   if (!jwt && !refreshToken) return null;
@@ -217,7 +173,7 @@ export async function currentSession(): Promise<{ user: User; jwt: string } | nu
     return null;
   }
   setCookie(JWT_COOKIE, newJwt, { ...cookie, maxAge: JWT_SECONDS });
-  return { user: refreshedUser, jwt: newJwt };
+  return refreshedUser;
 }
 ```
 
@@ -229,20 +185,19 @@ data.
 // src/server/auth-middleware.ts
 import { createMiddleware } from "@tanstack/react-start";
 import { ApiError } from "@/lib/api-error";
-import { currentSession } from "@/server/session.server";
+import { currentUser } from "@/server/session.server";
 
 export const authMiddleware = createMiddleware({ type: "function" }).server(
   async ({ next }) => {
-    const session = await currentSession();
-    if (!session) throw new ApiError(401, "unauthorized", "Sign in again.");
-    return next({ context: session });
+    const user = await currentUser();
+    if (!user) throw new ApiError(401, "unauthorized", "Sign in again.");
+    return next({ context: { user } });
   },
 );
 ```
 
-Define a `whoamiQuery` whose server function returns only the user:
-`(await currentSession())?.user ?? null`. Guard the product layout with it, and
-keep its pages out of shared caches:
+Define a `whoamiQuery` whose server function returns `currentUser()`. Guard the
+product layout with it, and keep its pages out of shared caches:
 
 ```tsx
 export const Route = createFileRoute("/app")({

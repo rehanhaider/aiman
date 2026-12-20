@@ -60,8 +60,11 @@ them in your report. Ask before adding any other package.
 1. Keep server data in Query, shareable list state in Router search params,
    app-wide UI preferences in Zustand, and short-lived interaction state
    locally.
-2. Keep database and secret-bearing imports behind Start server functions or
-   a typed external API boundary.
+2. The Start app is the only backend: one app and one deployment renders the
+   pages and runs the server functions. Never add a separate API service or a
+   second backend. If an existing project already has one, report it as a gap
+   and ask before moving it. Keep database and secret-bearing imports behind
+   server functions.
 3. Use TanStack Start for public pages too. Choose how each route renders
    from the table in "Rendering per route".
 4. Use semantic component tokens (`bg-background`, `text-muted-foreground`,

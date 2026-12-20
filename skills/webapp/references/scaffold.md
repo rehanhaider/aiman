@@ -35,8 +35,7 @@ src/
 │   └── utils.ts
 ├── queries/                         # queryOptions and key factories
 ├── server/
-│   ├── fns.ts                       # server boundary
-│   └── api.server.ts                # only when the API is a separate service
+│   └── fns.ts                       # server functions: the only backend
 ├── store/
 │   └── ui.ts                        # one Zustand UI store by default
 └── hooks/
