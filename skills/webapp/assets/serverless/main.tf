@@ -1,5 +1,4 @@
-# CloudFront sends static files to S3 and everything else to one REST API
-# Gateway. API Gateway sends /v1 to the API Lambda and the rest to the web Lambda.
+# One TanStack Start Lambda serves pages, server functions and HTTP routes.
 
 terraform {
   required_version = ">= 1.9"
@@ -21,16 +20,16 @@ variable "web_zip" {
   type        = string
 }
 
-variable "api" {
-  description = "The API's package and settings. Any Lambda runtime works."
-  type = object({
-    zip         = string
-    runtime     = string
-    handler     = string
-    memory      = optional(number, 512)
-    environment = optional(map(string), {})
-    policy_json = optional(string)
-  })
+variable "environment" {
+  description = "Application settings for the server bundle."
+  type        = map(string)
+  default     = {}
+}
+
+variable "policy_json" {
+  description = "Least-privilege permissions for the application's data and services."
+  type        = string
+  default     = null
 }
 
 variable "static_paths" {
@@ -45,14 +44,9 @@ variable "domain" {
   default     = null
 }
 
-data "aws_region" "current" {}
-
 locals {
-  stage        = "live"
-  gateway_host = "${aws_api_gateway_rest_api.app.id}.execute-api.${data.aws_region.current.region}.amazonaws.com"
+  gateway_host = replace(aws_apigatewayv2_api.app.api_endpoint, "https://", "")
 }
-
-# ------------------------------------------------------------ The two Lambdas
 
 data "aws_iam_policy_document" "lambda_trust" {
   statement {
@@ -65,34 +59,30 @@ data "aws_iam_policy_document" "lambda_trust" {
 }
 
 resource "aws_iam_role" "lambda" {
-  for_each           = toset(["web", "api"])
-  name               = "${var.name}-${each.key}"
+  name               = "${var.name}-web"
   assume_role_policy = data.aws_iam_policy_document.lambda_trust.json
 }
 
 resource "aws_iam_role_policy_attachment" "logs" {
-  for_each   = aws_iam_role.lambda
-  role       = each.value.name
+  role       = aws_iam_role.lambda.name
   policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
 }
 
-# Only the API reaches the database. The web Lambda can write its logs, no more.
-resource "aws_iam_role_policy" "api" {
-  count  = var.api.policy_json == null ? 0 : 1
-  name   = "api"
-  role   = aws_iam_role.lambda["api"].id
-  policy = var.api.policy_json
+resource "aws_iam_role_policy" "app" {
+  count  = var.policy_json == null ? 0 : 1
+  name   = "app"
+  role   = aws_iam_role.lambda.id
+  policy = var.policy_json
 }
 
 resource "aws_cloudwatch_log_group" "lambda" {
-  for_each          = toset(["web", "api"])
-  name              = "/aws/lambda/${var.name}-${each.key}"
+  name              = "/aws/lambda/${var.name}-web"
   retention_in_days = 30
 }
 
 resource "aws_lambda_function" "web" {
   function_name    = "${var.name}-web"
-  role             = aws_iam_role.lambda["web"].arn
+  role             = aws_iam_role.lambda.arn
   runtime          = "nodejs26.x"
   architectures    = ["arm64"]
   handler          = "handler.handler"
@@ -102,123 +92,42 @@ resource "aws_lambda_function" "web" {
   timeout          = 29
 
   environment {
-    variables = {
-      NODE_ENV = "production"
-      API_URL  = "https://${local.gateway_host}/${local.stage}"
-    }
+    variables = merge(var.environment, { NODE_ENV = "production" })
   }
 
   depends_on = [aws_cloudwatch_log_group.lambda, aws_iam_role_policy_attachment.logs]
 }
 
-resource "aws_lambda_function" "api" {
-  function_name    = "${var.name}-api"
-  role             = aws_iam_role.lambda["api"].arn
-  runtime          = var.api.runtime
-  architectures    = ["arm64"]
-  handler          = var.api.handler
-  filename         = var.api.zip
-  source_code_hash = filebase64sha256(var.api.zip)
-  memory_size      = var.api.memory
-  timeout          = 29 # API Gateway stops waiting after 29 seconds.
-
-  environment {
-    variables = var.api.environment
-  }
-
-  depends_on = [aws_cloudwatch_log_group.lambda, aws_iam_role_policy_attachment.logs]
+resource "aws_apigatewayv2_api" "app" {
+  name          = "${var.name}-app"
+  protocol_type = "HTTP"
 }
 
-# -------------------------------------------------------- REST API Gateway
-
-resource "aws_api_gateway_rest_api" "app" {
-  name                     = var.name
-  minimum_compression_size = "1024"
-
-  endpoint_configuration {
-    types = ["REGIONAL"]
-  }
+resource "aws_apigatewayv2_integration" "app" {
+  api_id                 = aws_apigatewayv2_api.app.id
+  integration_type       = "AWS_PROXY"
+  integration_uri        = aws_lambda_function.web.invoke_arn
+  payload_format_version = "2.0"
 }
 
-# /v1/... goes to the API.
-resource "aws_api_gateway_resource" "v1" {
-  rest_api_id = aws_api_gateway_rest_api.app.id
-  parent_id   = aws_api_gateway_rest_api.app.root_resource_id
-  path_part   = "v1"
+resource "aws_apigatewayv2_route" "app" {
+  api_id    = aws_apigatewayv2_api.app.id
+  route_key = "$default"
+  target    = "integrations/${aws_apigatewayv2_integration.app.id}"
 }
 
-resource "aws_api_gateway_resource" "v1_any" {
-  rest_api_id = aws_api_gateway_rest_api.app.id
-  parent_id   = aws_api_gateway_resource.v1.id
-  path_part   = "{proxy+}"
+resource "aws_apigatewayv2_stage" "app" {
+  api_id      = aws_apigatewayv2_api.app.id
+  name        = "$default"
+  auto_deploy = true
 }
 
-# Every other path goes to the web app.
-resource "aws_api_gateway_resource" "web_any" {
-  rest_api_id = aws_api_gateway_rest_api.app.id
-  parent_id   = aws_api_gateway_rest_api.app.root_resource_id
-  path_part   = "{proxy+}"
-}
-
-locals {
-  routes = {
-    api      = { resource_id = aws_api_gateway_resource.v1_any.id, invoke_arn = aws_lambda_function.api.invoke_arn }
-    web      = { resource_id = aws_api_gateway_resource.web_any.id, invoke_arn = aws_lambda_function.web.invoke_arn }
-    web_home = { resource_id = aws_api_gateway_rest_api.app.root_resource_id, invoke_arn = aws_lambda_function.web.invoke_arn }
-  }
-}
-
-resource "aws_api_gateway_method" "any" {
-  for_each      = local.routes
-  rest_api_id   = aws_api_gateway_rest_api.app.id
-  resource_id   = each.value.resource_id
-  http_method   = "ANY"
-  authorization = "NONE" # The API checks the JWT itself.
-}
-
-resource "aws_api_gateway_integration" "lambda" {
-  for_each                = local.routes
-  rest_api_id             = aws_api_gateway_rest_api.app.id
-  resource_id             = each.value.resource_id
-  http_method             = aws_api_gateway_method.any[each.key].http_method
-  type                    = "AWS_PROXY"
-  integration_http_method = "POST"
-  uri                     = each.value.invoke_arn
-}
-
-resource "aws_api_gateway_deployment" "app" {
-  rest_api_id = aws_api_gateway_rest_api.app.id
-
-  # A REST API serves a snapshot. Take a new one when a route changes.
-  triggers = {
-    routes = sha1(jsonencode([
-      local.routes,
-      aws_api_gateway_method.any,
-      aws_api_gateway_integration.lambda,
-    ]))
-  }
-
-  lifecycle {
-    create_before_destroy = true
-  }
-}
-
-resource "aws_api_gateway_stage" "live" {
-  rest_api_id   = aws_api_gateway_rest_api.app.id
-  deployment_id = aws_api_gateway_deployment.app.id
-  stage_name    = local.stage
-}
-
-resource "aws_lambda_permission" "gateway" {
-  for_each = {
-    web = aws_lambda_function.web.function_name
-    api = aws_lambda_function.api.function_name
-  }
-  statement_id  = "AllowApiGateway"
+resource "aws_lambda_permission" "api_gateway" {
+  statement_id  = "AllowApiGatewayInvoke"
   action        = "lambda:InvokeFunction"
-  function_name = each.value
+  function_name = aws_lambda_function.web.function_name
   principal     = "apigateway.amazonaws.com"
-  source_arn    = "${aws_api_gateway_rest_api.app.execution_arn}/*/*"
+  source_arn    = "${aws_apigatewayv2_api.app.execution_arn}/*/*"
 }
 
 # ---------------------------------------------------------- Static files in S3
@@ -305,7 +214,6 @@ resource "aws_cloudfront_distribution" "site" {
   origin {
     origin_id   = "gateway"
     domain_name = local.gateway_host
-    origin_path = "/${aws_api_gateway_stage.live.stage_name}"
 
     custom_origin_config {
       http_port              = 80

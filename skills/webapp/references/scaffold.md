@@ -29,12 +29,12 @@ src/
 │   │   └── visuals.tsx
 │   └── ui/                          # shadcn-owned local component source
 ├── lib/
-│   ├── api.ts                       # the only way to call the API
 │   ├── colors.ts
 │   └── utils.ts
 ├── queries/                         # queryOptions and key factories
 ├── server/
-│   ├── call-api.server.ts           # calls the API while a page is built
+│   ├── widgets.server.ts            # permissions, business rules and queries
+│   ├── widgets.ts                   # web server functions
 │   ├── login.ts                     # signIn, signOut, renewLogin
 │   └── session.server.ts            # login cookies
 ├── store/
@@ -43,8 +43,8 @@ src/
     └── use-mobile.ts
 ```
 
-This is the web app only. The API is a separate app with its own folder and
-deployment. Keep an existing API where it is.
+Add versioned server routes under `src/routes/v1/` when another client
+needs them. They use the same server modules and deployment. Keep an existing API where it is.
 
 In a monorepo, place the same shape under `apps/web`. Use the repository's
 existing alias and naming rules. The bundled assets use `@/*`; adjust their
@@ -167,11 +167,7 @@ import viteReact from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 
 export default defineConfig({
-  // The browser calls /v1 on the site's own address, as it does when deployed.
-  server: {
-    port: 3000,
-    proxy: { "/v1": process.env.API_URL ?? "http://localhost:3001" },
-  },
+  server: { port: 3000 },
   resolve: { tsconfigPaths: true },
   plugins: [
     tailwindcss(),

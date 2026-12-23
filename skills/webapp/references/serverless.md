@@ -1,20 +1,17 @@
 # Serverless on AWS
 
-Use this config when the project runs on AWS Lambda. If it runs anywhere else,
-ask the user how to host it.
+For new AWS projects, deploy the entire TanStack Start server build together.
+Keep existing deployment boundaries unless the user authorizes a migration.
 
 ```text
-Browser ─► CloudFront ─┬─► S3                              JS, CSS, fonts, images
-                       └─► REST API Gateway ─┬─► API Lambda    /v1/...
-                                             └─► web Lambda    every page
-Mobile app ─► the same CloudFront address, /v1/...
+Browser ─► CloudFront ─┬─► private S3 for static assets
+                       └─► API Gateway HTTP API ─► one application Lambda
+Native clients use the same CloudFront address for shared /v1 routes.
 ```
 
-- Use a REST API Gateway, not an HTTP API.
-- The web Lambda holds no backend logic and has no database access. When it
-  builds a page, it gets the data from `/v1`.
-- The site and the API share one address, so the login cookie works on both and
-  no CORS setup is needed.
+The default route forwards payload format 2.0 to the handler. TanStack Start
+routes pages, server functions and any HTTP endpoints. SSR invokes local
+server operations directly. The handler buffers the response before delivery.
 
 ## Files
 
@@ -27,8 +24,12 @@ Keep the project's own Terraform state, provider, and tags. If the project uses
 another tool, such as CDK, build the same resources with it. Do not add
 Terraform beside it.
 
+Set `name` and `web_zip` for the application. Pass server settings through
+`environment` and scope `policy_json` to required resources. The template
+covers hosting. Configure identity and database resources per project.
+
 List every file in the web app's `public/` folder in `static_paths`. A path that
-is missing there goes to the web Lambda.
+is missing there goes to the application Lambda.
 
 ## Package the web app
 
@@ -49,7 +50,7 @@ Ask the user before every `terraform apply` and every upload.
    `--cache-control "public,max-age=31536000,immutable"`. Upload the other files
    in `dist/client` with a short cache time. On the first deploy, the bucket
    does not exist yet, so apply Terraform first.
-2. Apply Terraform, which updates both Lambdas.
+2. Apply Terraform, to update the application Lambda.
 3. Open the site, sign in, and reload a signed-in page.
 
 Upload before you apply, and do not delete the old files. An open tab still asks
@@ -59,15 +60,12 @@ for the files of the build it started with.
 
 Tell the user before you implement if any of these does not fit:
 
-- **29 seconds.** API Gateway stops waiting then. A longer job must return at
-  once and finish in the background, or use another setup.
-- **An existing API behind something else.** REST API Gateway sends a different
-  event format from a Lambda function URL or an HTTP API. The API's Lambda entry
-  point may need a change.
-- **6 MB.** A Lambda cannot take or return more in one call. Upload and download
-  large files through S3.
-- **Text only.** Files sent or returned through API Gateway get corrupted in this
-  setup. Use S3 for them too.
+- The template gives the application 29 seconds per invocation. Check the
+  gateway timeout and buffered payload limits against the workload.
+- Use this handler with HTTP API payload 2.0. Preserve existing adapters for
+  other event formats. Verify cookies survive sign-in, renewal and sign-out.
+- Check authenticated HTML before hydration. When shared routes exist, verify
+  browser and native requests enforce the same permissions.
 
 ## Cache a public page
 

@@ -57,40 +57,36 @@ them in your report. Ask before adding any other package.
 
 ## Architecture
 
-The API is the backend. The website and any mobile app call the same API.
+For new full-stack TypeScript projects, default to one TanStack Start app
+deployed as a modular monolith. On AWS, use one Lambda behind API Gateway
+HTTP API, with CloudFront serving static assets from private S3. See
+`references/serverless.md` for the matching Terraform and handler.
 
-| Part         | What it does                                                             | When serverless      |
-| ------------ | ------------------------------------------------------------------------ | -------------------- |
-| Web app      | TanStack Start. Builds the pages. No backend logic and no database access | Its own Lambda       |
-| API          | All backend logic, under `/v1`. The only part that reaches the database  | Its own Lambda       |
-| Static files | JavaScript, CSS, fonts, and images                                       | S3 behind CloudFront |
+- Keep authorization, business rules and database access in server-only
+  modules. Page components receive data through loaders and queries.
+- Render the first page with the data needed to use it. During SSR, invoke
+  server operations in-process. Avoid HTTP calls back to the same app.
+  Hydrate in the browser, navigate client-side and load secondary data on demand.
+- Use TanStack server functions for web operations. When another client needs
+  an operation, expose a versioned HTTP route such as `/v1/widgets` in the
+  same app. Share it across clients and keep one implementation of the rules.
+- Preserve existing APIs, deployment boundaries, auth and data conventions.
+  Adding mobile support alone does not require a separate service. Consider
+  splitting deployments for independent releases, runtime or permission
+  isolation, or measured contention. Agree on any migration first.
 
-- The browser calls `/v1` directly. The web app also calls `/v1` when it builds
-  a page.
-- A server function may only wrap a call to the API. Use one when the browser
-  cannot make the call itself, as with the login cookies. Never put backend
-  logic or database access in a server function.
-- If the project already has an API, keep it. Do not move or rewrite it.
-- The API can be in any language. If there is no API yet and the user has not
-  chosen a stack for it, ask.
+**Existing projects.** Follow the project's documented decisions. If a
+default differs, mention the difference and continue within the existing
+architecture. Ask before changing that architecture unless the user has
+already authorized the change.
 
-**Hosting.** If the project is serverless, use the config in
-`references/serverless.md`. If it is not, ask the user where it should run. If
-you cannot tell, ask.
-
-**Deviations.** A project that cannot follow these rules may deviate. Before you
-implement anything, tell the user which rule does not fit, why, and what you
-would do instead. Then wait for their answer. If an existing project already
-differs, report it and leave it as it is unless the user asks you to change it.
-
-## Non-negotiable rules
+## Application conventions
 
 1. Keep server data in Query, shareable list state in Router search params,
    app-wide UI preferences in Zustand, and short-lived interaction state
    locally.
-2. Follow the Architecture section: the web app has no backend of its own. Keep
-   secrets and login tokens in `*.server.ts` files, which never reach the
-   browser.
+2. Keep credentials and database clients in server-only modules. Expose
+   only the data a component needs. See `references/data-layer.md`.
 3. Use TanStack Start for public pages too. Choose how each route renders
    from the table in "Rendering per route".
 4. Use semantic component tokens (`bg-background`, `text-muted-foreground`,
@@ -100,9 +96,9 @@ differs, report it and leave it as it is unless the user asks you to change it.
    simulate a second theme with filters.
 6. Treat `components/ui` as shared library code. Put product composites and
    marketing composites outside it.
-7. Log users in with a JWT kept in an HttpOnly cookie, never in
-   `localStorage`. The backend stores no session. Read the Auth section of
-   `references/data-layer.md`.
+7. For new AWS projects default to Cognito. Use secure HttpOnly cookies
+   for web JWTs and bearer access tokens for native clients. Verify credentials
+   on the server and enforce permissions in the shared operation.
 
 ## Rendering per route
 

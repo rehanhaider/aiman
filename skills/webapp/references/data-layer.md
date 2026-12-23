@@ -13,108 +13,25 @@ Make ownership obvious from the type of state.
 Do not mirror Query data into Zustand. Do not put ordinary form fields in the
 global store. Do not use TanStack Store alongside Zustand.
 
-## The API
+## Server operations
 
-The API is the backend, under `/v1`. The website and any mobile app use the same
-endpoints. The web app never reaches the database.
+For a new app, put each operation in a server-only module. For example,
+`listWidgets(user, filters)` checks membership and reads the permitted rows.
+Obtain the user from verified credentials. Never trust a client-supplied
+user ID as evidence of identity.
 
-Every API follows this contract, in any language:
-
-- It takes the JWT from the `Authorization: Bearer` header. If there is none, it
-  takes it from the `__Host-jwt` cookie. Mobile apps and the web app's server
-  code send the header; the browser sends the cookie.
-- On every request it verifies the JWT's signature, issuer, audience or client
-  ID, and expiry, then checks what the user may do. It stores no session.
-- Errors are JSON, `{ error, message }`, with the right status. An expired or
-  missing JWT is `401`.
-- It never changes data in a `GET`. `SameSite=Lax` cookies do not protect `GET`
-  requests that start on another site.
-
-| Endpoint           | Takes               | Returns                                      |
-| ------------------ | ------------------- | -------------------------------------------- |
-| `POST /v1/login`   | email and password  | `{ jwt, refreshToken }`                      |
-| `POST /v1/refresh` | `{ refreshToken }`  | `{ jwt }`, and a new `refreshToken` if it changed |
-| `GET /v1/me`       | the JWT             | the signed-in user, or `401`                 |
-
-If an existing API does not meet this contract, tell the user before you work
-around it or change it.
-
-Call the API only through `src/lib/api.ts`. The browser calls `/v1` directly.
-While a page is being built, the web app calls the same endpoint from the server:
-
-```ts
-// src/lib/api.ts
-import { createIsomorphicFn } from "@tanstack/react-start";
-import { callApi } from "@/server/call-api.server";
-import { renewLogin } from "@/server/login";
-
-export class ApiError extends Error {
-  constructor(
-    public status: number,
-    public code: string,
-    message: string,
-  ) {
-    super(message);
-  }
-}
-
-// Several calls can fail at once when the JWT expires. Renew it only once.
-let renewal: Promise<boolean> | null = null;
-const renewOnce = () =>
-  (renewal ??= renewLogin().finally(() => {
-    renewal = null;
-  }));
-
-const send = createIsomorphicFn()
-  .client(async (path: string, init: RequestInit) => {
-    const response = await fetch(path, init);
-    if (response.status !== 401 || !(await renewOnce())) return response;
-    return fetch(path, init);
-  })
-  .server((path: string, init: RequestInit) => callApi(path, init));
-
-export async function apiFetch<T>(
-  path: string,
-  init: RequestInit = {},
-): Promise<T> {
-  const headers = new Headers(init.headers);
-  headers.set("accept", "application/json");
-  if (init.body && !headers.has("content-type"))
-    headers.set("content-type", "application/json");
-
-  const response = await send(path, { ...init, headers });
-  const text = await response.text();
-  const body = text ? JSON.parse(text) : {};
-  if (!response.ok) {
-    throw new ApiError(
-      response.status,
-      body.error ?? "request_failed",
-      body.message ?? response.statusText,
-    );
-  }
-  return body as T;
-}
-```
-
-```ts
-// src/server/call-api.server.ts
-import { currentJwt, renewSession } from "@/server/session.server";
-
-export async function callApi(path: string, init: RequestInit) {
-  const request = (jwt: string | null) => {
-    const headers = new Headers(init.headers);
-    if (jwt) headers.set("authorization", `Bearer ${jwt}`);
-    return fetch(`${process.env.API_URL}${path}`, { ...init, headers });
-  };
-  const response = await request(await currentJwt());
-  if (response.status !== 401) return response;
-  const jwt = await renewSession();
-  return jwt ? request(jwt) : response;
-}
-```
-
-`API_URL` is the API's address without `/v1`. It is a server setting, so never
-give it a `VITE_` prefix.
+- For a web-only screen, `loadWidgets` can call a TanStack server function.
+  Validate the input, resolve the user and call `listWidgets`.
+- When mobile needs the same list, add a TanStack server route for
+  `GET /v1/widgets`. Share the validation schema and operation. Use that
+  endpoint for browser and mobile requests as the feature moves to the API.
+  Avoid maintaining duplicate browser endpoints for the same operation.
+- During SSR, use the server branch of an isomorphic loader to call the
+  authenticated operation in-process. Keep server imports out of the browser
+  bundle. For an existing external backend, keep using its API.
+- Use safe reads for GET. Return stable JSON errors with an appropriate HTTP
+  status. Distinguish missing or invalid authentication (401) from denied
+  permission (403).
 
 ## Query conventions
 
@@ -137,7 +54,11 @@ export const widgetListQuery = (filters: WidgetFilters) =>
   });
 ```
 
-Prewarm route-critical data with `ensureQueryData` in the route loader.
+Await route-critical data with `ensureQueryData` in the route loader.
+Create a QueryClient per SSR request and hydrate the browser from that data.
+Set freshness for the feature so hydration avoids redundant requests. Keep
+tokens out of serialized state. Fetch detail panels when opened unless the
+requested page needs them immediately.
 
 After a mutation, invalidate the narrowest complete prefix. For related
 domains, centralize the fan-out in one invalidation graph instead of scattering
@@ -197,131 +118,37 @@ Use Query mutations for submission and invalidate the correct keys on success.
 
 ## Auth
 
-The website keeps the JWT in a cookie that page code cannot read. The browser
-sends it with the first page request, so signed-in pages arrive with their data.
-A mobile app calls the same `/v1/login` and keeps the tokens in its own secure
-storage.
+For a new AWS app, use Cognito and verify JWTs with a maintained verifier.
+Check signature, issuer, expiry, token use and the expected audience or client
+ID for that token type. Preserve existing identity providers and contracts.
 
-1. The login form calls `signIn`, a server function that wraps `/v1/login`.
-2. `signIn` puts each token in its own cookie: `HttpOnly`, `Secure`,
-   `SameSite=Lax`, `Path=/`. Never put login tokens in `localStorage`, and never
-   return one to the browser.
-3. When the API answers `401`, the web app renews the JWT once through
-   `/v1/refresh` and repeats the call. If that fails, it deletes both cookies and
-   the user logs in again.
-4. `signOut` deletes both cookies. Clear the Query cache after it.
+### Browser
 
-```ts
-// src/server/session.server.ts
-import {
-  deleteCookie,
-  getCookie,
-  getRequest,
-  setCookie,
-} from "@tanstack/react-start/server";
+1. Sign in on the server. Store the Cognito ID JWT and refresh token in
+   separate host-only cookies. Set `HttpOnly`, `Secure`, `SameSite=Lax` and
+   `Path=/`. Match expiry to each token. Keep credentials out of browser
+   JavaScript, localStorage, loader results and logs.
+2. Resolve the user from the request cookies before SSR and on protected
+   calls. When the ID token expires, refresh through Cognito and verify the
+   replacement. Share renewal within one request and save rotated credentials.
+   Clear invalid credentials and return the user to sign-in.
+3. Protect cookie-authenticated writes against CSRF. Check framework protections
+   for server functions and enforce origin or CSRF token checks on custom routes.
+4. On sign-out revoke the refresh token, expire both cookies and clear
+   user-specific client state, including the Query cache.
 
-export type Tokens = { jwt: string; refreshToken?: string };
+### Native clients
 
-const JWT_COOKIE = "__Host-jwt";
-const REFRESH_COOKIE = "__Host-refresh";
-const cookie = { httpOnly: true, secure: true, sameSite: "lax", path: "/" } as const;
+When needed, use a public app client in the same user pool. Keep credentials
+in OS-protected storage and send an access JWT as `Authorization: Bearer …`.
+Validate it for the intended client and required permissions. Reject invalid
+bearer credentials without falling back to cookies. Map either verified
+identity to the same application user and enforce access in each operation.
 
-// Match these to the lifetimes the API gives its tokens.
-const JWT_SECONDS = 60 * 60;
-const REFRESH_SECONDS = 30 * 24 * 60 * 60;
+### Route guard
 
-export function startSession(tokens: Tokens) {
-  setCookie(JWT_COOKIE, tokens.jwt, { ...cookie, maxAge: JWT_SECONDS });
-  if (tokens.refreshToken)
-    setCookie(REFRESH_COOKIE, tokens.refreshToken, { ...cookie, maxAge: REFRESH_SECONDS });
-}
-
-export function endSession() {
-  deleteCookie(JWT_COOKIE, cookie);
-  deleteCookie(REFRESH_COOKIE, cookie);
-}
-
-// One page can make several API calls. They share one renewal.
-const renewals = new WeakMap<Request, Promise<string | null>>();
-
-export function renewSession(): Promise<string | null> {
-  const page = getRequest();
-  const renewal = renewals.get(page) ?? renew();
-  renewals.set(page, renewal);
-  return renewal;
-}
-
-async function renew(): Promise<string | null> {
-  const refreshToken = getCookie(REFRESH_COOKIE);
-  if (!refreshToken) return null;
-  const response = await fetch(`${process.env.API_URL}/v1/refresh`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ refreshToken }),
-  });
-  if (response.status >= 500) throw new Error("The login could not be renewed.");
-  if (!response.ok) {
-    endSession();
-    return null;
-  }
-  const tokens = (await response.json()) as Tokens;
-  startSession(tokens);
-  return tokens.jwt;
-}
-
-export async function currentJwt(): Promise<string | null> {
-  return (await renewals.get(getRequest())) ?? getCookie(JWT_COOKIE) ?? null;
-}
-```
-
-```ts
-// src/server/login.ts
-import { createServerFn } from "@tanstack/react-start";
-import { z } from "zod";
-import { endSession, renewSession, startSession } from "@/server/session.server";
-
-export const signIn = createServerFn({ method: "POST" })
-  .validator(z.object({ email: z.string(), password: z.string() }))
-  .handler(async ({ data }) => {
-    const response = await fetch(`${process.env.API_URL}/v1/login`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(data),
-    });
-    const body = await response.json();
-    if (!response.ok) return { ok: false, message: String(body.message) };
-    startSession(body);
-    return { ok: true, message: "" };
-  });
-
-export const signOut = createServerFn({ method: "POST" }).handler(() => {
-  endSession();
-});
-
-export const renewLogin = createServerFn({ method: "POST" }).handler(
-  async () => (await renewSession()) !== null,
-);
-```
-
-```ts
-// src/queries/me.ts
-import { queryOptions } from "@tanstack/react-query";
-import { ApiError, apiFetch } from "@/lib/api";
-
-export type User = { id: string };
-
-export const meQuery = queryOptions({
-  queryKey: ["me"],
-  queryFn: () =>
-    apiFetch<User>("/v1/me").catch((error: unknown) => {
-      if (error instanceof ApiError && error.status === 401) return null;
-      throw error;
-    }),
-});
-```
-
-Guard the product layout with `meQuery`, and keep its pages out of shared caches.
-The guard only controls navigation. The API protects the data:
+A route guard controls navigation. Each protected operation checks access
+independently. Here `meQuery` returns the current user or null.
 
 ```tsx
 export const Route = createFileRoute("/app")({
@@ -339,7 +166,7 @@ first to login and render a plain no-access route for the second.
 
 ## Errors and feedback
 
-`apiFetch` turns every API error into an `ApiError` with its status and code.
+Preserve the status and error code when mapping HTTP errors for the UI.
 
 Show mutation failures through the shadcn Sonner component unless the user must
 read the error next to a field.
