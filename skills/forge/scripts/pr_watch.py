@@ -399,13 +399,19 @@ def profile_for(
 CODEX_STATE_RE = re.compile(r"<!--\s*codex-review-state:v1\s+(\{.*?\})\s*-->", re.DOTALL)
 
 
-def is_running_status(comment: dict) -> bool:
-    """True for a codex status comment whose code review has not finished."""
+def is_unfinished_status(comment: dict, expect_sha: str | None) -> bool:
+    """True for a codex status comment that does not say the awaited review is done.
+
+    Either it is still running, or it describes another commit: codex reuses the
+    comment, so after a push it can still be finishing the previous head."""
     match = CODEX_STATE_RE.search(comment.get("body") or "")
     if not match:
         return False
     try:
-        return json.loads(match.group(1))["code_review"]["status"] == "running"
+        review = json.loads(match.group(1))["code_review"]
+        return review["status"] == "running" or bool(
+            expect_sha and review["commit_sha"] != expect_sha
+        )
     except (json.JSONDecodeError, KeyError, TypeError):
         return False
 
@@ -951,8 +957,12 @@ def cmd_wait(args: argparse.Namespace) -> int:
 
     seen_reviews = {r["id"] for r in baseline["reviews"]}
     seen_threads = {t["thread_id"] for t in baseline["threads"]}
-    # A running status comment stays unseen, so finishing makes it count as new.
-    seen_comments = {c["id"] for c in baseline["comments"] if not is_running_status(c)}
+    # An unfinished status comment stays unseen, so finishing makes it count as new.
+    seen_comments = {
+        c["id"]
+        for c in baseline["comments"]
+        if not is_unfinished_status(c, expect_sha)
+    }
 
     started = time.monotonic()
     while True:
@@ -1039,7 +1049,7 @@ def cmd_wait(args: argparse.Namespace) -> int:
         fresh_comments = [
             c
             for c in snapshot["comments"]
-            if c["id"] not in seen_comments and not is_running_status(c)
+            if c["id"] not in seen_comments and not is_unfinished_status(c, expect_sha)
         ]
 
         wake_reason: str | None = None

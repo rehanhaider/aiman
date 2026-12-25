@@ -351,6 +351,18 @@ class TestWait(unittest.TestCase):
         slept, state = self.wait(running, running, done)
         self.assertEqual((slept, state["verdict"]), (60, "clean"))
 
+    def test_a_status_comment_finishing_an_older_commit_does_not_end_the_wait(self):
+        older = "deadbeef" * 5
+        for first in ("running", "completed"):
+            with self.subTest(first=first):
+                slept, state = self.wait(
+                    {"comments": [self.ASK, codex_status(first, sha=older)]},
+                    {"comments": [self.ASK, codex_status("completed", sha=older)]},
+                    {"comments": [self.ASK, codex_status("running")]},
+                    {"comments": [self.ASK, codex_status("completed"), codex_all_clear()]},
+                )
+                self.assertEqual((slept, state["verdict"]), (90, "clean"))
+
     def test_an_answer_to_an_earlier_ask_does_not_end_the_wait(self):
         earlier = codex_all_clear(created_at="2026-09-05T17:30:00Z")
         slept, state = self.wait({"comments": [earlier, self.ASK]}, timeout=120)
