@@ -262,9 +262,11 @@ def fetch_comments(repo: str, number: int) -> list[dict]:
 
 
 def collect(repo: str, number: int, ignore: set[str]) -> dict:
-    threads, thread_warning = fetch_threads(repo, number)
+    # Threads last: a review that lands between these calls must not be seen
+    # without its findings.
     reviews = fetch_reviews(repo, number)
     comments = fetch_comments(repo, number)
+    threads, thread_warning = fetch_threads(repo, number)
 
     def kept(author: str | None) -> bool:
         return (author or "").lower() not in ignore
@@ -1208,8 +1210,8 @@ def main() -> int:
         metavar="SHA",
         help="wake for a review of this commit ('head' for the current head), "
         "for any recognized external reviewer's comment, or for its emoji "
-        "reaction on the trigger comment; other activity is logged but does "
-        "not end the wait",
+        "reaction on the trigger comment; other activity, and a codex status "
+        "comment that is running or names another commit, does not end the wait",
     )
     w.set_defaults(func=cmd_wait)
 

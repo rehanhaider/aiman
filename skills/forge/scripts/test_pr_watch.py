@@ -13,6 +13,7 @@ from pr_watch import (
     DEFAULT_SIGNATURE,
     EXTERNAL_REVIEWER_PROFILES,
     clean_marker_sha,
+    collect,
     comment_attestation,
     main,
     parse_review_id,
@@ -351,6 +352,11 @@ class TestWait(unittest.TestCase):
         slept, state = self.wait(running, running, done)
         self.assertEqual((slept, state["verdict"]), (60, "clean"))
 
+    def test_a_status_that_was_running_at_the_start_ends_the_wait_when_it_completes(self):
+        running = {"comments": [self.ASK, codex_status("running")]}
+        slept, _ = self.wait(running, running, {"comments": [self.ASK, codex_status("completed")]})
+        self.assertEqual(slept, 60)
+
     def test_a_status_comment_finishing_an_older_commit_does_not_end_the_wait(self):
         older = "deadbeef" * 5
         for first in ("running", "completed"):
@@ -371,6 +377,30 @@ class TestWait(unittest.TestCase):
     def test_an_answer_about_an_older_commit_does_not_end_the_wait(self):
         slept, state = self.wait({"comments": [self.ASK, codex_all_clear(sha="deadbeef" * 5)]}, timeout=120)
         self.assertEqual((slept, state["verdict"]), (120, "timeout"))
+
+
+class TestCollect(unittest.TestCase):
+    def test_a_review_landing_mid_snapshot_is_never_seen_without_its_threads(self):
+        calls = []
+
+        def landing_after(calls_made: int, name: str, item: dict):
+            def fetch(*_args):
+                calls.append(name)
+                return [item] if len(calls) > calls_made else []
+            return fetch
+
+        for calls_made in range(4):
+            calls.clear()
+            threads = landing_after(calls_made, "threads", {"author": CODEX})
+            with self.subTest(calls_made=calls_made), mock.patch.multiple(
+                "pr_watch",
+                fetch_reviews=landing_after(calls_made, "reviews", {"author": CODEX}),
+                fetch_comments=landing_after(calls_made, "comments", {"author": CODEX}),
+                fetch_threads=lambda *_: (threads(), None),
+            ):
+                snapshot = collect("o/r", 1, set())
+                if snapshot["reviews"]:
+                    self.assertTrue(snapshot["threads"])
 
 
 if __name__ == "__main__":
