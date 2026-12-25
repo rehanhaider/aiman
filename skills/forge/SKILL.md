@@ -374,7 +374,9 @@ python3 <skill>/scripts/pr_watch.py wait <number> --repo <owner/name> \
   --timeout 1800 --interval 30
 ```
 
-`wake_reason` in the output says which channel ended the wait.
+`wake_reason` in the output says which channel ended the wait. An answer that
+landed before the wait started ends it at once (`already-answered`). Codex's
+"running" status comment does not end it, so one wait covers the whole review.
 
 Reviewers other than Codex: known bots (coderabbit, gemini, copilot) and any
 `[bot]` account also wake the wait but never grade clean on their own; extend

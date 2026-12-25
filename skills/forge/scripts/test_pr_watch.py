@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
+import json
+import sys
 import unittest
 from unittest import mock
 
@@ -10,6 +14,7 @@ from pr_watch import (
     EXTERNAL_REVIEWER_PROFILES,
     clean_marker_sha,
     comment_attestation,
+    main,
     parse_review_id,
     reaction_attestation,
     resolve_verdict,
@@ -270,6 +275,90 @@ class TestUnknownBots(unittest.TestCase):
     def test_codex_thumbs_up_outranks_a_stray_bots(self):
         attestation = reaction([thumbs_up("somebot[bot]"), thumbs_up(CODEX)])
         self.assertEqual((attestation["author"], attestation["grade"]), (CODEX, "clean"))
+
+
+def codex_status(status: str, *, sha: str = HEAD, comment_id: int = 8) -> dict:
+    """The comment codex posts seconds after the trigger and then edits in place."""
+    state = {"code_review": {"commit_sha": sha, "status": status}, "security_review": {"status": None}}
+    return {
+        "id": comment_id, "author": CODEX, "url": "", "created_at": "2026-09-05T18:00:11Z",
+        "body": f"<!-- codex-pull-request-review-summary -->\n<!-- codex-review-state:v1 {json.dumps(state)} -->",
+    }
+
+
+def codex_all_clear(*, sha: str = HEAD, created_at: str = "2026-09-05T18:00:45Z") -> dict:
+    return {
+        "id": 9, "author": CODEX, "url": "", "created_at": created_at,
+        "body": f"Codex Review: Didn't find any major issues.\n\n**Reviewed commit:** `{sha[:10]}`",
+    }
+
+
+class TestWait(unittest.TestCase):
+    """`wait` against a scripted pull request: one snapshot per poll."""
+
+    ASK = {**TRIGGER, "author": "rehanhaider", "body": "@codex review"}
+
+    def wait(self, *polls: dict, reactions: list[dict] | None = None, timeout: int = 1800) -> tuple[int, dict]:
+        """Run the documented codex wait; returns (seconds slept, printed state)."""
+        clock = [0.0]
+        remaining = [{"reviews": [], "threads": [], "comments": [], "warning": None, **poll} for poll in polls]
+
+        def collect(*_args):
+            return remaining.pop(0) if len(remaining) > 1 else remaining[0]
+
+        pr = {
+            "number": 1, "url": "", "title": "", "state": "OPEN", "isDraft": False, "headRefName": "b",
+            "headRefOid": HEAD, "baseRefName": "main", "author": {"login": "rehanhaider"}, "reviewDecision": "",
+        }
+        argv = ["pr_watch", "wait", "1", "--repo", "o/r", "--expect-review-of", "head", "--allow-unsigned",
+                "--trigger-comment", "7", "--timeout", str(timeout), "--interval", "30"]
+        out = io.StringIO()
+        with mock.patch.multiple(
+            "pr_watch",
+            collect=collect,
+            resolve_pr=lambda *_: pr,
+            fetch_reactions=lambda *_: reactions or [],
+            head_committed_at=lambda *_: "2026-09-05T17:00:00Z",
+        ), mock.patch("pr_watch.time.monotonic", lambda: clock[0]), \
+             mock.patch("pr_watch.time.sleep", lambda s: clock.__setitem__(0, clock[0] + s)), \
+             mock.patch.object(sys, "argv", argv), \
+             contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            main()
+        return int(clock[0]), json.loads(out.getvalue())
+
+    def test_an_answer_that_landed_before_the_wait_started_ends_it_at_once(self):
+        slept, state = self.wait({"comments": [self.ASK, codex_status("completed"), codex_all_clear()]})
+        self.assertEqual((slept, state["verdict"]), (0, "clean"))
+
+    def test_a_review_that_landed_before_the_wait_started_ends_it_at_once(self):
+        found = {**review("Two issues."), "id": 5, "author": CODEX, "submitted_at": "2026-09-05T18:02:00Z"}
+        slept, _ = self.wait({"reviews": [found], "comments": [self.ASK]})
+        self.assertEqual(slept, 0)
+
+    def test_a_reaction_that_landed_before_the_wait_started_ends_it_at_once(self):
+        slept, state = self.wait({"comments": [self.ASK]}, reactions=[thumbs_up(CODEX)])
+        self.assertEqual((slept, state["verdict"]), (0, "clean"))
+
+    def test_the_running_status_comment_does_not_end_the_wait(self):
+        running = {"comments": [self.ASK, codex_status("running")]}
+        done = {"comments": [self.ASK, codex_status("completed"), codex_all_clear()]}
+        slept, state = self.wait({"comments": [self.ASK]}, running, running, done)
+        self.assertEqual((slept, state["verdict"]), (90, "clean"))
+
+    def test_a_running_status_already_there_at_the_start_does_not_end_the_wait(self):
+        running = {"comments": [self.ASK, codex_status("running")]}
+        done = {"comments": [self.ASK, codex_status("completed"), codex_all_clear()]}
+        slept, state = self.wait(running, running, done)
+        self.assertEqual((slept, state["verdict"]), (60, "clean"))
+
+    def test_an_answer_to_an_earlier_ask_does_not_end_the_wait(self):
+        earlier = codex_all_clear(created_at="2026-09-05T17:30:00Z")
+        slept, state = self.wait({"comments": [earlier, self.ASK]}, timeout=120)
+        self.assertEqual((slept, state["verdict"]), (120, "timeout"))
+
+    def test_an_answer_about_an_older_commit_does_not_end_the_wait(self):
+        slept, state = self.wait({"comments": [self.ASK, codex_all_clear(sha="deadbeef" * 5)]}, timeout=120)
+        self.assertEqual((slept, state["verdict"]), (120, "timeout"))
 
 
 if __name__ == "__main__":
