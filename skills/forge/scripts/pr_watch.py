@@ -262,9 +262,11 @@ def fetch_comments(repo: str, number: int) -> list[dict]:
 
 
 def collect(repo: str, number: int, ignore: set[str]) -> dict:
-    threads, thread_warning = fetch_threads(repo, number)
+    # Threads last: a review that lands between these calls must not be seen
+    # without its findings.
     reviews = fetch_reviews(repo, number)
     comments = fetch_comments(repo, number)
+    threads, thread_warning = fetch_threads(repo, number)
 
     def kept(author: str | None) -> bool:
         return (author or "").lower() not in ignore
@@ -392,6 +394,28 @@ def profile_for(
     if login.endswith("[bot]"):
         return {"name": login}
     return None
+
+
+# Codex posts this comment seconds after the ask and then edits it in place, so
+# its arrival means "started", not "answered".
+CODEX_STATE_RE = re.compile(r"<!--\s*codex-review-state:v1\s+(\{.*?\})\s*-->", re.DOTALL)
+
+
+def is_unfinished_status(comment: dict, expect_sha: str | None) -> bool:
+    """True for a codex status comment that does not say the awaited review is done.
+
+    Either it is still running, or it describes another commit: codex reuses the
+    comment, so after a push it can still be finishing the previous head."""
+    match = CODEX_STATE_RE.search(comment.get("body") or "")
+    if not match:
+        return False
+    try:
+        review = json.loads(match.group(1))["code_review"]
+        return review["status"] == "running" or bool(
+            expect_sha and review["commit_sha"] != expect_sha
+        )
+    except (json.JSONDecodeError, KeyError, TypeError):
+        return False
 
 
 def comment_attestation(
@@ -583,6 +607,48 @@ def reaction_attestation(
         "trigger_comment": trigger.get("url"),
         "created_at": reaction.get("created_at"),
     }
+
+
+def already_answered(
+    repo: str,
+    head_sha: str,
+    trigger: dict | None,
+    snapshot: dict,
+    reactions: set[tuple[str | None, str | None]],
+    profiles: list[dict[str, str]],
+) -> bool:
+    """Whether the reviewer answered the trigger before the wait began.
+
+    Codex often answers within a minute, so the answer can land between the ask
+    and the first snapshot. Taken as part of the baseline it would never count
+    as new, and the wait would run to its timeout. The trigger must postdate the
+    head commit, and only a reviewer that can attest clean counts: other bots
+    comment on their own schedule, not in answer to the ask."""
+    asked_at = (trigger or {}).get("created_at")
+    committed = head_committed_at(repo, head_sha) if asked_at else None
+    if not asked_at or not committed or asked_at <= committed:
+        return False
+
+    def asked(login: str | None) -> bool:
+        return bool((profile_for(login, profiles) or {}).get("clean_re"))
+
+    if any(
+        asked(r.get("author"))
+        and r.get("commit_id") == head_sha
+        and (r.get("submitted_at") or "") > asked_at
+        for r in snapshot["reviews"]
+    ):
+        return True
+    if any(asked(author) and content in ("+1", "-1") for author, content in reactions):
+        return True
+    for comment in snapshot["comments"]:
+        if not asked(comment.get("author")) or (comment.get("created_at") or "") <= asked_at:
+            continue
+        attestation = comment_attestation(comment, head_sha, profiles, None)
+        # Only a comment that names this head: the status comment does not.
+        if attestation and attestation["sha"] and attestation["grade"] != "stale":
+            return True
+    return False
 
 
 def reviews_missing_marker(
@@ -872,9 +938,33 @@ def cmd_wait(args: argparse.Namespace) -> int:
         + f"; timeout {args.timeout}s"
     )
 
+    if expect_sha == pr["headRefOid"] and already_answered(
+        repo, expect_sha, trigger, baseline, baseline_reactions, profiles
+    ):
+        state = build_state(
+            pr,
+            repo,
+            baseline,
+            baseline=baseline,
+            waited=0,
+            required_review_id=required_review_id,
+            required_signature=required_signature(args),
+            profiles=profiles,
+            trigger_comment=trigger,
+        )
+        state["wake_reason"] = "already-answered"
+        print(json.dumps(state, indent=2))
+        note(f"the reviewer had already answered -> {state['verdict']}")
+        return 0
+
     seen_reviews = {r["id"] for r in baseline["reviews"]}
     seen_threads = {t["thread_id"] for t in baseline["threads"]}
-    seen_comments = {c["id"] for c in baseline["comments"]}
+    # An unfinished status comment stays unseen, so finishing makes it count as new.
+    seen_comments = {
+        c["id"]
+        for c in baseline["comments"]
+        if not is_unfinished_status(c, expect_sha)
+    }
 
     started = time.monotonic()
     while True:
@@ -959,7 +1049,9 @@ def cmd_wait(args: argparse.Namespace) -> int:
             t for t in snapshot["threads"] if t["thread_id"] not in seen_threads
         ]
         fresh_comments = [
-            c for c in snapshot["comments"] if c["id"] not in seen_comments
+            c
+            for c in snapshot["comments"]
+            if c["id"] not in seen_comments and not is_unfinished_status(c, expect_sha)
         ]
 
         wake_reason: str | None = None
@@ -1118,8 +1210,8 @@ def main() -> int:
         metavar="SHA",
         help="wake for a review of this commit ('head' for the current head), "
         "for any recognized external reviewer's comment, or for its emoji "
-        "reaction on the trigger comment; other activity is logged but does "
-        "not end the wait",
+        "reaction on the trigger comment; other activity, and a codex status "
+        "comment that is running or names another commit, does not end the wait",
     )
     w.set_defaults(func=cmd_wait)
 
